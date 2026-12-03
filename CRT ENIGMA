@@ -1,0 +1,1345 @@
+//@version=6
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+//  CRT ENIGMA — Candle Range Theory × ICT framework analyser
+//  Turns the CRT coaching notes ("CRT is the missing piece of ICT") into explicit rules:
+//    Ch 1–3  market profiles + key levels → the KL × MP outcome filter (TRADE / AVOID)
+//    Ch 4–5  timeframe alignment: HTF = CRT + key levels · ITF = structure · chart = profiling + entries
+//    Ch 6    dealing range premium / discount            Ch 9   orderflow and structural shifts
+//    Ch 12   OHLC / OLHC of the live HTF candle          Ch 14  SMT at the CRT extreme
+//    Ch 17   killzones, key hours, week of the month     Ch 18  draw on liquidity (T1 = 50%, T2 = opposing end)
+//    Ch 19   0.5% risk reminder                          WPR    weekly model performance review
+//    Ch 21   3-candle and inside CRTs, C2-close odds, conformational vs advanced mode,
+//            orderblock and Kiss of Death entries, CRTs formed and purged at key times
+//  Built on the patterns of the two guide scripts: HTF candles assembled from chart bars with the bar
+//  times of their high and low (CRT X-Ray Pro), state changes on the HTF close and SMT against a
+//  correlated feed (GXV PO3 x QT), and every drawing rebuilt from stored state on the last bar.
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+indicator("CRT Enigma — CRT × ICT Framework", shorttitle = "CRT Enigma", overlay = true, max_bars_back = 500, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
+
+// ═══ CONSTANTS ═══
+const string NY       = "America/New_York"
+const int    HC_KEEP  = 60
+const int    MP_RANGE = 0
+const int    MP_EXP   = 1
+const int    MP_RET   = 2
+const int    MP_REV   = 3
+const int    MP_MAN   = 4
+const color  OK_COL   = #089981
+const color  BAD_COL  = #f23645
+const color  DIM_COL  = #787b86
+const color  TXT_COL  = #d1d4dc
+
+// ═══ INPUTS ═══
+const string G_TF = "Timeframe alignment (Ch. 4–5)"
+string alignIn   = input.string("Auto", "Model", options = ["Auto", "Swing (M · D · H4)", "Short-Term (W · H4 · H1)", "Intraday (D · H1 · M15)", "Intraday (H4 · H1 · M15)", "Micro (H1 · M15 · M5)", "Scalping (M15 · M5 · M1)", "Manual"], group = G_TF, tooltip = "HTF = CRT + key levels · ITF = structure / orderflow · chart = profiling + entries (the notes' timeframe-alignment table). Auto: H4 chart → Swing, H1 → Short-Term, M15–M30 → Intraday (H4 CRT), M5 → Micro, M1 and below → Scalping.")
+string htfManual = input.timeframe("240", "Manual HTF / ITF", group = G_TF, inline = "man", active = alignIn == "Manual")
+string itfManual = input.timeframe("60", "", group = G_TF, inline = "man", active = alignIn == "Manual")
+
+const string G_CRT = "CRT engine (Ch. 21)"
+string crtMode    = input.string("Conformational", "Mode", options = ["Conformational", "Advanced"], group = G_CRT, tooltip = "Conformational: entries only after C2 closes back inside C1 (trade the 3rd candle; the notes' recommended mode). Advanced: entries are allowed from the purge onwards (2nd-candle orderblock entries, before confirmation).")
+bool   allowLow   = input.bool(false, "Keep low-odds CRTs (C2 closed outside C1)", group = G_CRT, tooltip = "If C2 closes outside the range the probability of reversal drops; the range stays intact but caution is required. Off = those CRTs are dropped.")
+bool   allowIns   = input.bool(true, "Inside CRT · max candles after C1", group = G_CRT, inline = "ins")
+int    insideMax  = input.int(3, "", minval = 2, maxval = 6, group = G_CRT, inline = "ins", active = allowIns, tooltip = "When C2 stays inside C1, C1 stays live as an Inside CRT: any later candle (up to this count after C1) can be the manipulation candle.")
+int    deliverWin = input.int(2, "Distribution window (HTF candles after C2)", minval = 1, maxval = 5, group = G_CRT, tooltip = "C3 is the distribution candle. A confirmed CRT that has not reached the opposing end after this many candles expires (recorded as T1 only if the 50% was reached).")
+float  minC1Atr   = input.float(0.3, "Min C1 range (× HTF ATR)", minval = 0, step = 0.05, group = G_CRT)
+
+const string G_TIME = "Time (Ch. 17 · CRT + Time)"
+string kzSet      = input.string("Auto", "Killzone set", options = ["Auto", "Forex", "Indices"], group = G_TIME, tooltip = "Forex: Asia 20–00, London Open 02–05, London Lunch 05–07, NY Open 07–10, London Close 10–12. Indices: Asia 20–00, London Open 02–05, NY AM 08:30–11, NY PM 13:30–16 (New York time). Auto picks Indices for index tickers.")
+bool   kzAsia     = input.bool(false, "Asia", group = G_TIME, inline = "kz")
+bool   kzLon      = input.bool(true, "London Open", group = G_TIME, inline = "kz")
+bool   kzLunch    = input.bool(false, "London Lunch", group = G_TIME, inline = "kz")
+bool   kzNy       = input.bool(true, "NY Open / NY AM", group = G_TIME, inline = "kz2")
+bool   kzPm       = input.bool(true, "London Close / NY PM", group = G_TIME, inline = "kz2")
+bool   showKZ     = input.bool(true, "Shade enabled killzones", group = G_TIME, inline = "kzs")
+color  kzCol      = input.color(color.new(#787b86, 93), "", group = G_TIME, inline = "kzs")
+string crtHoursIn = input.string("1,5,9", "Key CRT candles · intraday HTF (NY hour)", group = G_TIME, inline = "kc")
+int    crtHourTol = input.int(1, "±", minval = 0, maxval = 3, group = G_TIME, inline = "kc", tooltip = "C1 counts as formed at a key time when its New York open hour is within ± this many hours of a listed hour (covers the 01/05/09 forex and 02/06/10 futures 4H candles).")
+string crtDaysIn  = input.string("Mon,Tue,Wed", "Key CRT candles · Daily HTF (day)", group = G_TIME)
+string crtWeeksIn = input.string("1,2", "Key CRT candles · Weekly HTF (week of month)", group = G_TIME)
+string purgeIn    = input.string("1,3,6,8,9,11", "Key purge hours (NY)", group = G_TIME, tooltip = "The notes' key times for purges: 1, 3, 6, 8, 9 and 11 AM New York. A purge inside one of these clock hours is time-aligned.")
+bool   purgeKZ    = input.bool(false, "Purges inside enabled killzones also count", group = G_TIME)
+
+const string G_KL = "HTF key levels (Ch. 2–3)"
+bool  klFvg   = input.bool(true, "FVG", group = G_KL, inline = "k1")
+bool  klOb    = input.bool(true, "Orderblock", group = G_KL, inline = "k1")
+bool  klBrk   = input.bool(true, "Breaker", group = G_KL, inline = "k1")
+bool  klSw    = input.bool(true, "Swing H/L", group = G_KL, inline = "k2")
+bool  klPd    = input.bool(true, "PDH/PDL", group = G_KL, inline = "k2")
+bool  klPw    = input.bool(true, "PWH/PWL", group = G_KL, inline = "k2")
+int   klMax   = input.int(3, "Zones kept per type and side", minval = 1, maxval = 8, group = G_KL)
+float klTol   = input.float(0.1, "Tap tolerance (× HTF ATR)", minval = 0, step = 0.05, group = G_KL)
+int   rngLen  = input.int(10, "Range-extreme lookback (HTF candles)", minval = 3, maxval = 50, group = G_KL, tooltip = "C1 at the highest high / lowest low of this many HTF candles is a range extreme (RH / RL): 'CRTs at range highs and lows'.")
+bool  showKL  = input.bool(true, "Draw zones · bull / bear", group = G_KL, inline = "kd")
+color klBull  = input.color(color.new(#2962ff, 88), "", group = G_KL, inline = "kd")
+color klBear  = input.color(color.new(#f23645, 88), "", group = G_KL, inline = "kd")
+bool  showLiq = input.bool(true, "Draw liquidity lines", group = G_KL, inline = "lq")
+color liqCol  = input.color(color.new(#787b86, 30), "", group = G_KL, inline = "lq")
+
+const string G_OF = "Orderflow · dealing range (Ch. 6, 9)"
+string ofSrc  = input.string("ITF", "Orderflow used by the checklist", options = ["ITF", "HTF"], group = G_OF, tooltip = "Bullish orderflow = breaking highs and rejecting lows. It shifts bearish when the low that broke the last high is closed through (and vice versa).")
+int    ofLen  = input.int(2, "Structure swing strength", minval = 1, maxval = 5, group = G_OF)
+int    drLen  = input.int(2, "HTF swing strength (dealing range)", minval = 1, maxval = 4, group = G_OF)
+bool   showDR = input.bool(true, "Draw dealing-range EQ", group = G_OF)
+
+const string G_MP = "Market profile (Ch. 1–3)"
+int   mpLen   = input.int(20, "Window (chart bars)", minval = 8, maxval = 100, group = G_MP)
+float mpExpK  = input.float(3.0, "Expansion · net move ≥ × ATR", minval = 1, step = 0.25, group = G_MP)
+float mpErExp = input.float(0.45, "Expansion · efficiency ≥", minval = 0.1, maxval = 0.9, step = 0.05, group = G_MP)
+float mpRngK  = input.float(4.0, "Range · window ≤ × ATR", minval = 1, step = 0.25, group = G_MP)
+float mpErRng = input.float(0.25, "Range · efficiency ≤", minval = 0.05, maxval = 0.6, step = 0.05, group = G_MP)
+float mpRet   = input.float(0.3, "Retracement · depth ≥ (of the last leg)", minval = 0.1, maxval = 0.9, step = 0.05, group = G_MP, tooltip = "Efficiency = |net move| / path length over the window. A pull-back deeper than 100% of the last leg is a Reversal; a false break of a range box that closes back inside is Manipulation.")
+
+const string G_SMT = "SMT (Ch. 14)"
+bool   smtOn     = input.bool(true, "SMT at the CRT extreme", group = G_SMT)
+bool   smtAuto   = input.bool(true, "Auto pair", group = G_SMT, active = smtOn, tooltip = "EURUSD↔GBPUSD, AUDUSD↔NZDUSD, USDJPY↔USDCHF, XAUUSD↔XAGUSD, BTC↔ETH, ES↔NQ, MES↔MNQ, NAS100↔SPX500, US100↔US500, US30→US500, DXY→EURUSD (inverted).")
+string smtManual = input.symbol("", "Manual pair", group = G_SMT, inline = "sm", active = smtOn and not smtAuto)
+bool   smtManInv = input.bool(false, "Inverse", group = G_SMT, inline = "sm", active = smtOn and not smtAuto)
+
+const string G_EN = "Entries (Trading candle ranges)"
+bool   obOn     = input.bool(true, "Orderblock entry", group = G_EN, inline = "e1")
+bool   kodOn    = input.bool(true, "Kiss of Death entry", group = G_EN, inline = "e1")
+int    obLook   = input.int(5, "OB step-back (bars)", minval = 1, maxval = 30, group = G_EN, tooltip = "The OB is the last opposite-colour candle at or before the purge extreme. Body engulfed → body OB (entry at its open); whole candle closed through → full OB (entry at its far wick). Entry on the first allowed retest after the engulf; stop beyond the C2 extreme.")
+int    kodLen   = input.int(2, "KOD swing strength", minval = 1, maxval = 5, group = G_EN, tooltip = "Kiss of Death: after confirmation, a fresh chart swing in the trade direction is swept and the bar closes back (turtle soup) while the opposing end is still ahead. Entry at that close, stop beyond the soup wick.")
+string tpMode   = input.string("Opposing end (T2)", "Take profit", options = ["Opposing end (T2)", "50% (T1)", "Fixed R"], group = G_EN, inline = "tp")
+float  rTarget  = input.float(2.0, "R", minval = 0.5, step = 0.25, group = G_EN, inline = "tp", active = tpMode == "Fixed R")
+float  minRR    = input.float(1.0, "Min RR", minval = 0, step = 0.25, group = G_EN)
+float  slBuf    = input.float(0.05, "Stop buffer (× ATR)", minval = 0, step = 0.05, group = G_EN)
+bool   kzOnly   = input.bool(true, "Entries only inside enabled killzones", group = G_EN)
+string minGrade = input.string("B", "Minimum grade", options = ["A+", "A", "B", "C"], group = G_EN)
+bool   reqForm  = input.bool(false, "Require: C1 at a key time", group = G_EN, inline = "rq")
+bool   reqPurge = input.bool(false, "purge at a key time", group = G_EN, inline = "rq")
+bool   reqKL    = input.bool(false, "Require: HTF key level", group = G_EN)
+float  riskPct  = input.float(0.5, "Risk per trade %", minval = 0.05, step = 0.05, group = G_EN, tooltip = "Chapter 19: 0.5% per trade.")
+
+const string G_D = "Display"
+int    histN   = input.int(5, "Finished CRTs / trades kept", minval = 0, maxval = 20, group = G_D)
+color  crtCol  = input.color(#787b86, "CRT · bull · bear", group = G_D, inline = "c")
+color  bullCol = input.color(#2962ff, "", group = G_D, inline = "c")
+color  bearCol = input.color(#f23645, "", group = G_D, inline = "c")
+bool   paneOn  = input.bool(true, "HTF candle pane · candles · offset", group = G_D, inline = "pn")
+int    paneN   = input.int(5, "", minval = 3, maxval = 10, group = G_D, inline = "pn")
+int    paneOff = input.int(12, "", minval = 2, maxval = 150, group = G_D, inline = "pn")
+bool   dashOn  = input.bool(true, "Dashboard", group = G_D, inline = "db")
+string dashPos = input.string("Top Right", "", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left", "Middle Right"], group = G_D, inline = "db")
+string dashSz  = input.string("Small", "", options = ["Tiny", "Small", "Normal"], group = G_D, inline = "db")
+string lblSz   = input.string("Small", "Label size", options = ["Tiny", "Small", "Normal"], group = G_D)
+
+// ═══ TYPES ═══
+// One HTF candle, built from chart bars. hT / lT keep the chart time of the bar that printed the
+// high / low, so CRT lines and orderblocks anchor to real bars. ph / pl = SMT partner extremes.
+type HC
+    float o
+    float h
+    float l
+    float c
+    int   t
+    int   hT
+    int   lT
+    float ph
+    float pl
+    bool  partial = false
+
+// HTF PD array: kind 0 FVG · 1 orderblock · 2 breaker; dir +1 support · -1 resistance.
+type KL
+    int   kind
+    int   dir
+    float top
+    float bot
+    int   t
+
+// One candle range from C1 to its result.
+type CRT
+    int    id
+    float  hi
+    float  lo
+    float  eq
+    int    t1
+    int    hT
+    int    lT
+    float  pH1
+    float  pL1
+    float  pMaxH
+    float  pMinL
+    bool   formKey   = false
+    int    nAfter    = 0
+    bool   inside    = false
+    int    dir       = 0
+    int    stage     = 0
+    int    c2Idx     = 0
+    int    purgeT
+    float  purgeX
+    int    purgeXT
+    int    purgeBar
+    bool   purgeKey  = false
+    bool   klOk      = false
+    string klTxt     = ""
+    bool   smtAvail  = false
+    bool   smt       = false
+    int    ofAt      = 0
+    int    drAt      = 0
+    int    profAt    = 0
+    bool   profOk    = false
+    string profTxt   = ""
+    bool   odds      = false
+    bool   lowOdds   = false
+    int    confT
+    bool   t1Hit     = false
+    bool   t2Hit     = false
+    string status    = "Waiting for C2"
+    int    endT
+    bool   counted   = false
+    int    obSt      = 0
+    int    obBar
+    int    obT
+    float  obO
+    float  obH
+    float  obL
+    float  obLvl
+    int    obConfBar
+    bool   traded    = false
+
+type Trade
+    int    dir
+    string kind
+    string grade
+    float  entry
+    float  sl
+    float  tp
+    float  rr
+    int    t
+    int    bar
+    int    res = 0
+    int    endT
+
+type Stats
+    int   n         = 0
+    int   w         = 0
+    int   l         = 0
+    float r         = 0.0
+    float peak      = 0.0
+    float dd        = 0.0
+    int   wn        = 0
+    int   ww        = 0
+    int   wl        = 0
+    float wr        = 0.0
+    int   setups    = 0
+    int   delivered = 0
+    int   t1only    = 0
+    int   failed    = 0
+
+type Ctx
+    CRT   cur
+    int   seq = 0
+    float drHi
+    float drLo
+    int   drHT
+    int   drLT
+
+type Ev
+    bool   purge    = false
+    bool   purgeKey = false
+    bool   confirm  = false
+    bool   entry    = false
+    bool   t1       = false
+    bool   t2       = false
+    bool   fail     = false
+    string msg      = ""
+
+// ═══ BASIC HELPERS ═══
+f_size(string s) => s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : size.small
+
+f_pos(string s) => s == "Top Left" ? position.top_left : s == "Bottom Right" ? position.bottom_right : s == "Bottom Left" ? position.bottom_left : s == "Middle Right" ? position.middle_right : position.top_right
+
+f_intList(string s) =>
+    array<int> out = array.new<int>()
+    for part in str.split(str.replace_all(s, " ", ""), ",")
+        float v = str.tonumber(part)
+        if not na(v)
+            array.push(out, int(v))
+    out
+
+f_nyMin(int t) => hour(t, NY) * 60 + minute(t, NY)
+
+f_inWin(int m, int s, int e) => s < e ? (m >= s and m < e) : (m >= s or m < e)
+
+f_hm(int t) =>
+    int hh = hour(t, NY)
+    int mm = minute(t, NY)
+    (hh < 10 ? "0" : "") + str.tostring(hh) + ":" + (mm < 10 ? "0" : "") + str.tostring(mm)
+
+// shiftMs moves a daily-candle open (17:00 / 18:00 NY the evening before) into its trading day.
+f_dow(int t, int shiftMs) =>
+    int d = dayofweek(t + shiftMs, NY)
+    d == dayofweek.monday ? "Mon" : d == dayofweek.tuesday ? "Tue" : d == dayofweek.wednesday ? "Wed" : d == dayofweek.thursday ? "Thu" : d == dayofweek.friday ? "Fri" : d == dayofweek.saturday ? "Sat" : "Sun"
+
+f_wom(int t) => math.min(4, int((dayofmonth(t, NY) - 1) / 7) + 1)
+
+f_tfName(string tf) =>
+    int s = timeframe.in_seconds(tf)
+    s < 60 ? str.tostring(s) + "s" : s < 3600 ? str.tostring(int(s / 60)) + "m" : s < 86400 ? str.tostring(int(s / 3600)) + "H" : s < 604800 ? "D" : s < 2419200 ? "W" : "M"
+
+f_left(int closeT) =>
+    string out = "—"
+    if not na(closeT)
+        int s = int(math.max(0, (closeT - timenow) / 1000))
+        int d = int(s / 86400)
+        int hh = int(s / 3600) % 24
+        int mm = int(s / 60) % 60
+        out := (d > 0 ? str.tostring(d) + "d " : "") + (hh < 10 ? "0" : "") + str.tostring(hh) + ":" + (mm < 10 ? "0" : "") + str.tostring(mm)
+    out
+
+f_ofTxt(int o) => nz(o) == 1 ? "▲ bull" : nz(o) == -1 ? "▼ bear" : "– none"
+
+f_ck(bool ok) => ok ? "✓ " : "✗ "
+
+// ═══ TIMEFRAME ALIGNMENT (Ch. 4–5) ═══
+int    chartSec = timeframe.isticks ? 1 : timeframe.in_seconds()
+string autoKey  = chartSec >= 14400 ? "Swing (M · D · H4)" : chartSec >= 3600 ? "Short-Term (W · H4 · H1)" : chartSec >= 900 ? "Intraday (H4 · H1 · M15)" : chartSec >= 300 ? "Micro (H1 · M15 · M5)" : "Scalping (M15 · M5 · M1)"
+string alignKey = alignIn == "Auto" ? autoKey : alignIn
+string htf = switch alignKey
+    "Swing (M · D · H4)"       => "M"
+    "Short-Term (W · H4 · H1)" => "W"
+    "Intraday (D · H1 · M15)"  => "D"
+    "Intraday (H4 · H1 · M15)" => "240"
+    "Micro (H1 · M15 · M5)"    => "60"
+    "Scalping (M15 · M5 · M1)" => "15"
+    => htfManual
+string itf = switch alignKey
+    "Swing (M · D · H4)"       => "D"
+    "Short-Term (W · H4 · H1)" => "240"
+    "Intraday (D · H1 · M15)"  => "60"
+    "Intraday (H4 · H1 · M15)" => "60"
+    "Micro (H1 · M15 · M5)"    => "15"
+    "Scalping (M15 · M5 · M1)" => "5"
+    => itfManual
+int    htfSec     = timeframe.in_seconds(htf)
+bool   validTF    = not timeframe.isticks and chartSec < htfSec
+string htfName    = f_tfName(htf)
+string itfName    = f_tfName(itf)
+string ltfName    = timeframe.isticks ? "ticks" : f_tfName(timeframe.period)
+string alignShort = (alignIn == "Auto" ? "Auto · " : "") + htfName + " CRT / " + itfName + " structure / " + ltfName + " entries"
+
+string tk        = str.upper(syminfo.ticker)
+bool   isIdxAuto = syminfo.type == "index" or str.contains(tk, "NAS") or str.contains(tk, "US100") or str.contains(tk, "USTEC") or str.contains(tk, "SPX") or str.contains(tk, "US500") or str.contains(tk, "SP500") or str.contains(tk, "US30") or str.contains(tk, "DJ30") or str.contains(tk, "GER") or str.contains(tk, "DE40") or str.contains(tk, "UK100") or str.contains(tk, "JP225") or str.contains(tk, "NQ1") or str.contains(tk, "ES1") or str.contains(tk, "MNQ") or str.contains(tk, "MES") or str.contains(tk, "YM1") or str.contains(tk, "RTY")
+bool   isIdx     = kzSet == "Indices" or (kzSet == "Auto" and isIdxAuto)
+
+// ═══ TIME (Ch. 17 · CRT + Time) ═══
+// Killzone slots: 1 Asia · 2 London Open · 3 London Lunch (FX) · 4 NY Open / NY AM · 5 London Close (FX) / NY PM (indices).
+f_kzSlot(int m) =>
+    int s = 0
+    if f_inWin(m, 1200, 0)
+        s := 1
+    else if f_inWin(m, 120, 300)
+        s := 2
+    else if isIdx
+        s := f_inWin(m, 510, 660) ? 4 : f_inWin(m, 810, 960) ? 5 : 0
+    else
+        s := f_inWin(m, 300, 420) ? 3 : f_inWin(m, 420, 600) ? 4 : f_inWin(m, 600, 720) ? 5 : 0
+    s
+
+f_kzOn(int s) => s == 1 ? kzAsia : s == 2 ? kzLon : s == 3 ? kzLunch : s == 4 ? kzNy : s == 5 ? kzPm : false
+
+f_kzName(int s) => s == 1 ? "Asia" : s == 2 ? "London Open" : s == 3 ? "London Lunch" : s == 4 ? (isIdx ? "NY AM" : "NY Open") : s == 5 ? (isIdx ? "NY PM" : "London Close") : "no killzone"
+
+// The notes' refined key times: 03–04, 06–07, 08:30–09:30, 10–11 NY.
+f_refined(int m) => f_inWin(m, 180, 240) or f_inWin(m, 360, 420) or f_inWin(m, 510, 570) or f_inWin(m, 600, 660)
+
+var array<int> crtHours   = f_intList(crtHoursIn)
+var array<int> purgeHours = f_intList(purgeIn)
+
+// "CRTs are formed at key times": key NY hours for intraday HTFs, key days for a Daily HTF,
+// key weeks of the month for a Weekly HTF (week 1 builds liquidity, week 2 manipulates).
+f_formKey(int t1) =>
+    bool ok = true
+    if htfSec < 86400
+        ok := false
+        int hh = hour(t1, NY)
+        for kh in crtHours
+            int d = math.abs(hh - kh)
+            if math.min(d, 24 - d) <= crtHourTol
+                ok := true
+    else if htfSec < 604800
+        ok := str.contains(crtDaysIn, f_dow(t1, 43200000))
+    else if htfSec < 2419200
+        ok := str.contains(crtWeeksIn, str.tostring(f_wom(t1 + 86400000)))
+    ok
+
+// "CRTs are purged at key times": 1, 3, 6, 8, 9 and 11 AM NY by default.
+f_purgeKey(int t) =>
+    bool ok = false
+    int hh = hour(t, NY)
+    for kh in purgeHours
+        if hh == kh
+            ok := true
+    if purgeKZ and f_kzOn(f_kzSlot(f_nyMin(t)))
+        ok := true
+    ok
+
+// CRT name from its C1 open: "4H 05:00", "D · Tue", "W · W2", "M · 3/2026".
+f_tag(int t) => htfSec < 86400 ? htfName + " " + f_hm(t) : htfSec < 604800 ? "D · " + f_dow(t, 43200000) : htfSec < 2419200 ? "W · W" + str.tostring(f_wom(t + 86400000)) : "M · " + str.tostring(month(t + 86400000, NY)) + "/" + str.tostring(year(t + 86400000, NY))
+
+// ═══ SMT PARTNER (Ch. 14 combinations) ═══
+// Lookup table: the first key found in the ticker wins, so longer names sit before the shorter
+// names they contain (NAS100USD before NAS100, MNQ before NQ1, BTCUSDT before BTCUSD).
+// The partner is requested on the chart's own exchange prefix. Add rows here for other brokers.
+f_smtPair() =>
+    string p = ""
+    bool inv = false
+    if not smtAuto
+        p := smtManual
+        inv := smtManInv
+    else if str.contains(tk, "DXY")
+        p := "FX:EURUSD"
+        inv := true
+    else
+        array<string> keys  = array.from("EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "XAUUSD", "XAGUSD", "BTCUSDT", "ETHUSDT", "BTCUSD", "ETHUSD", "MNQ", "MES", "NQ1", "ES1", "NAS100USD", "SPX500USD", "US30USD", "US100", "USTEC", "US500", "US30", "NAS100", "SPX500")
+        array<string> pairs = array.from("GBPUSD", "EURUSD", "NZDUSD", "AUDUSD", "USDCHF", "USDJPY", "XAGUSD", "XAUUSD", "ETHUSDT", "BTCUSDT", "ETHUSD", "BTCUSD", "MES1!", "MNQ1!", "ES1!", "NQ1!", "SPX500USD", "NAS100USD", "SPX500USD", "US500", "US500", "US100", "US500", "SPX500", "NAS100")
+        for [i, key] in keys
+            if str.contains(tk, key)
+                p := syminfo.prefix + ":" + array.get(pairs, i)
+                break
+    [p, inv]
+
+// ═══ ORDERFLOW / ADVANCED MARKET STRUCTURE (Ch. 9) ═══
+// Bullish = breaking highs and rejecting lows. The protected low is the low that led to the last
+// break of a high; closing through it is the bearish structural shift (mirror for bullish).
+// Runs inside request.security, so every timeframe keeps its own state.
+f_orderflow(int len) =>
+    var int   ofState   = 0
+    var float swH       = na
+    var float swL       = na
+    var bool  swHLive   = false
+    var bool  swLLive   = false
+    var float loSinceH  = na
+    var float hiSinceL  = na
+    var float protLo    = na
+    var float protHi    = na
+    var float loSincePH = na
+    var float hiSincePL = na
+    float ph  = ta.pivothigh(high, len, len)
+    float pl  = ta.pivotlow(low, len, len)
+    float loN = ta.lowest(low, len)
+    float hiN = ta.highest(high, len)
+    if not na(ph)
+        swH := ph
+        swHLive := true
+        loSinceH := loN
+    else
+        loSinceH := na(loSinceH) ? low : math.min(loSinceH, low)
+    if not na(pl)
+        swL := pl
+        swLLive := true
+        hiSinceL := hiN
+    else
+        hiSinceL := na(hiSinceL) ? high : math.max(hiSinceL, high)
+    loSincePH := na(loSincePH) ? low : math.min(loSincePH, low)
+    hiSincePL := na(hiSincePL) ? high : math.max(hiSincePL, high)
+    bool brkUp = swHLive and close > swH
+    bool brkDn = swLLive and close < swL
+    if brkUp
+        swHLive := false
+        protLo := loSinceH
+        hiSincePL := high
+    if brkDn
+        swLLive := false
+        protHi := hiSinceL
+        loSincePH := low
+    if ofState == 0
+        ofState := brkUp ? 1 : brkDn ? -1 : 0
+    else if ofState == 1 and not na(protLo) and close < protLo
+        ofState := -1
+        protHi := hiSincePL
+        loSincePH := low
+    else if ofState == -1 and not na(protHi) and close > protHi
+        ofState := 1
+        protLo := loSincePH
+        hiSincePL := high
+    ofState
+
+// ═══ MARKET PROFILE (Ch. 1–3) ═══
+// Range: low efficiency inside a tight window. Expansion: an efficient, large net move.
+// Retracement: a pull-back of at least mpRet of the last leg. Reversal: the opposite expansion
+// straight after a leg, or a pull-back beyond the leg origin. Manipulation: a false break of the
+// range box that closes back inside (turtle soup).
+f_profile() =>
+    var int   prof    = MP_RANGE
+    var int   pdir    = 0
+    var float org     = na
+    var float ext     = na
+    var float rHi     = na
+    var float rLo     = na
+    var int   manBars = 0
+    float a     = ta.atr(14)
+    float wHi   = ta.highest(high, mpLen)
+    float wLo   = ta.lowest(low, mpLen)
+    float bHi   = ta.highest(high[1], mpLen)
+    float bLo   = ta.lowest(low[1], mpLen)
+    float net   = close - close[mpLen]
+    float path  = math.sum(math.abs(close - close[1]), mpLen)
+    float er    = path > 0 ? math.abs(net) / path : 0.0
+    bool  expUp = not na(a) and not na(net) and er >= mpErExp and net >= mpExpK * a
+    bool  expDn = not na(a) and not na(net) and er >= mpErExp and -net >= mpExpK * a
+    bool  rangy = not na(a) and er <= mpErRng and (wHi - wLo) <= mpRngK * a
+    if expUp or expDn
+        int d = expUp ? 1 : -1
+        if (prof == MP_EXP or prof == MP_REV) and pdir == d
+            ext := d == 1 ? math.max(nz(ext, high), high) : math.min(nz(ext, low), low)
+        else
+            bool flip = pdir == -d and (prof == MP_EXP or prof == MP_REV or prof == MP_RET)
+            prof := flip ? MP_REV : MP_EXP
+            pdir := d
+            org := d == 1 ? wLo : wHi
+            ext := d == 1 ? wHi : wLo
+        rHi := na
+        rLo := na
+    else
+        if prof == MP_EXP or prof == MP_REV or prof == MP_RET
+            if pdir == 1 and high > ext
+                ext := high
+                prof := prof == MP_RET ? MP_EXP : prof
+            else if pdir == -1 and low < ext
+                ext := low
+                prof := prof == MP_RET ? MP_EXP : prof
+            float leg = math.abs(ext - org)
+            float depth = leg > 0 ? (pdir == 1 ? (ext - close) / leg : (close - ext) / leg) : 0.0
+            if depth > 1.0
+                prof := MP_REV
+                pdir := -pdir
+                org := ext
+                ext := close
+            else if depth >= mpRet
+                prof := MP_RET
+        if rangy and prof != MP_MAN
+            prof := MP_RANGE
+            rHi := bHi
+            rLo := bLo
+        if prof == MP_RANGE and not na(rHi) and not na(rLo)
+            if high > rHi and close < rHi
+                prof := MP_MAN
+                pdir := -1
+                manBars := 0
+            else if low < rLo and close > rLo
+                prof := MP_MAN
+                pdir := 1
+                manBars := 0
+        else if prof == MP_MAN
+            manBars += 1
+            if manBars > mpLen
+                prof := MP_RANGE
+    [prof, pdir]
+
+f_mpName(int p) => p == MP_RANGE ? "Range" : p == MP_EXP ? "Expansion" : p == MP_RET ? "Retracement" : p == MP_REV ? "Reversal" : "Manipulation"
+
+// "Last market profile + key level presence = outcome" (Ch. 2–3 filter table).
+f_mpOutcome(int p, bool kl) =>
+    bool ok = false
+    string txt = ""
+    if p == MP_MAN
+        ok := true
+        txt := "Manipulation → Expansion"
+    else if p == MP_RANGE
+        ok := kl
+        txt := kl ? "Range + KL → Expansion" : "Range, no KL → Manipulation"
+    else if p == MP_EXP
+        ok := kl
+        txt := kl ? "Expansion + KL → Reversal" : "Expansion, no KL → Retracement"
+    else if p == MP_RET
+        ok := kl
+        txt := kl ? "Retracement + KL → Expansion" : "Retracement, no KL"
+    else
+        ok := false
+        txt := kl ? "Reversal + KL → Range" : "Reversal, no KL → Retracement"
+    [ok, txt]
+
+// ═══ DATA FEEDS ═══
+[pdh, pdl] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+[pwh, pwl] = request.security(syminfo.tickerid, "W", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+float htfAtr = request.security(syminfo.tickerid, htf, ta.atr(14)[1], lookahead = barmerge.lookahead_on)
+int   ofItf  = request.security(syminfo.tickerid, itf, f_orderflow(ofLen)[1], lookahead = barmerge.lookahead_on)
+int   ofHtf  = request.security(syminfo.tickerid, htf, f_orderflow(ofLen)[1], lookahead = barmerge.lookahead_on)
+int   ofSel  = nz(ofSrc == "HTF" ? ofHtf : ofItf)
+
+[smtSym, smtInv] = f_smtPair()
+bool  smtLive = smtOn and str.length(smtSym) > 0
+float pH = na
+float pL = na
+if smtLive
+    [sH, sL] = request.security(smtSym, timeframe.period, [high, low], lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true)
+    pH := smtInv ? -sL : sH
+    pL := smtInv ? -sH : sL
+array<string> smtParts = str.split(smtSym, ":")
+string smtName = smtLive and array.size(smtParts) > 0 ? array.get(smtParts, array.size(smtParts) - 1) + (smtInv ? " (inv)" : "") : ""
+
+[mpProf, mpDir] = f_profile()
+float atrC     = ta.atr(14)
+int   nyMinNow = f_nyMin(time)
+int   kzNow    = f_kzSlot(nyMinNow)
+int   htfClose = validTF ? time_close(htf) : na
+int   dOpen    = time("D")
+int   wOpen    = time("W")
+
+// Chart swings for the Kiss of Death. A swing is only usable until price first trades through it.
+float kph = ta.pivothigh(high, kodLen, kodLen)
+float kpl = ta.pivotlow(low, kodLen, kodLen)
+var float kPH     = na
+var int   kPHT    = na
+var bool  kPHUsed = true
+var float kPL     = na
+var int   kPLT    = na
+var bool  kPLUsed = true
+if not na(kph)
+    kPH := kph
+    kPHT := time[kodLen]
+    kPHUsed := false
+if not na(kpl)
+    kPL := kpl
+    kPLT := time[kodLen]
+    kPLUsed := false
+
+// ═══ STATE ═══
+var array<HC>    hcs     = array.new<HC>()
+var array<KL>    kls     = array.new<KL>()
+var array<CRT>   hist    = array.new<CRT>()
+var array<Trade> openTr  = array.new<Trade>()
+var array<Trade> doneTr  = array.new<Trade>()
+var array<float> shP     = array.new<float>()
+var array<int>   shT     = array.new<int>()
+var array<float> slP     = array.new<float>()
+var array<int>   slT     = array.new<int>()
+var array<line>  dLines  = array.new<line>()
+var array<label> dLabels = array.new<label>()
+var array<box>   dBoxes  = array.new<box>()
+var Ctx   ctx   = Ctx.new()
+var Stats stats = Stats.new()
+var Ev    ev    = Ev.new()
+
+// ═══ ENGINE ═══
+f_finish(CRT x, string status) =>
+    x.status := status
+    x.stage := 4
+    x.endT := time
+    if x.counted
+        if status == "Delivered" or status == "Delivered in C2"
+            stats.delivered += 1
+        else if status == "T1 only"
+            stats.t1only += 1
+        else if status == "Failed" or status == "Invalidated"
+            stats.failed += 1
+    array.push(hist, x)
+    while array.size(hist) > math.max(histN, 1)
+        array.shift(hist)
+    ctx.cur := na
+    true
+
+// Enigma checklist: one point per protocol the CRT follows. SMT only counts when a partner feed exists.
+f_score(CRT x) =>
+    int pts = 0
+    int n = 7
+    pts += x.formKey ? 1 : 0
+    pts += x.purgeKey ? 1 : 0
+    pts += x.klOk ? 1 : 0
+    pts += x.odds ? 1 : 0
+    pts += (x.dir != 0 and x.ofAt == x.dir) ? 1 : 0
+    pts += (x.dir != 0 and x.drAt == -x.dir) ? 1 : 0
+    pts += x.profOk ? 1 : 0
+    if x.smtAvail
+        n += 1
+        pts += x.smt ? 1 : 0
+    [pts, n]
+
+f_grade(int pts, int n) =>
+    float p = n > 0 ? float(pts) / n : 0.0
+    p >= 0.85 ? "A+" : p >= 0.7 ? "A" : p >= 0.5 ? "B" : "C"
+
+f_gradeRank(string g) => g == "A+" ? 3 : g == "A" ? 2 : g == "B" ? 1 : 0
+
+// ─── HTF key levels (Ch. 2–3, mini chapter on orderblocks) ───
+f_klAdd(int kind, int dir, float top, float bot, int t) =>
+    array.unshift(kls, KL.new(kind, dir, top, bot, t))
+    int cnt = 0
+    int i = 0
+    while i < array.size(kls)
+        KL k = array.get(kls, i)
+        if k.kind == kind and k.dir == dir
+            cnt += 1
+            if cnt > klMax
+                array.remove(kls, i)
+                continue
+        i += 1
+    true
+
+// A zone dies when an HTF candle closes through its far side. A failed orderblock flips into a breaker.
+f_klUpdate(HC c0) =>
+    array<KL> flips = array.new<KL>()
+    int i = 0
+    while i < array.size(kls)
+        KL k = array.get(kls, i)
+        if k.t < c0.t and (k.dir == 1 ? c0.c < k.bot : c0.c > k.top)
+            array.remove(kls, i)
+            if k.kind == 1 and klBrk
+                array.push(flips, k)
+        else
+            i += 1
+    for k in flips
+        f_klAdd(2, -k.dir, k.top, k.bot, k.t)
+    true
+
+// FVG = gap between candle 1 and candle 3. Orderblock = the candle that dug below a low (above a high),
+// confirmed when engulfed: close past its open → body OB, close past its far wick → whole-candle OB.
+f_klDetect() =>
+    int n = array.size(hcs)
+    if n >= 3
+        HC c0 = array.get(hcs, 0)
+        HC c1 = array.get(hcs, 1)
+        HC c2 = array.get(hcs, 2)
+        if klFvg and not c2.partial
+            if c0.l > c2.h
+                f_klAdd(0, 1, c0.l, c2.h, c1.t)
+            if c0.h < c2.l
+                f_klAdd(0, -1, c2.l, c0.h, c1.t)
+        if klOb
+            for i = 1 to math.min(2, n - 2)
+                HC x = array.get(hcs, i)
+                HC p = array.get(hcs, i + 1)
+                if x.c < x.o and x.l < p.l and c0.c > x.o and (i == 1 or c1.c <= x.o)
+                    bool fullB = c0.c > x.h
+                    f_klAdd(1, 1, fullB ? x.h : x.o, fullB ? x.l : x.c, x.t)
+                if x.c > x.o and x.h > p.h and c0.c < x.o and (i == 1 or c1.c >= x.o)
+                    bool fullS = c0.c < x.l
+                    f_klAdd(1, -1, fullS ? x.h : x.c, fullS ? x.l : x.o, x.t)
+    true
+
+// HTF swing points: up to 3 unswept highs / lows (liquidity) and the dealing range
+// (most recent swing high and swing low, Ch. 6).
+f_swings() =>
+    array.clear(shP)
+    array.clear(shT)
+    array.clear(slP)
+    array.clear(slT)
+    ctx.drHi := na
+    ctx.drLo := na
+    int n = array.size(hcs)
+    float newerHi = na
+    float newerLo = na
+    if n > 0
+        for i = 0 to n - 1
+            HC c = array.get(hcs, i)
+            if i >= drLen and i < n - drLen and not c.partial
+                bool isH = true
+                bool isL = true
+                for j = i - drLen to i + drLen
+                    if j != i
+                        HC o = array.get(hcs, j)
+                        if o.h >= c.h
+                            isH := false
+                        if o.l <= c.l
+                            isL := false
+                if isH
+                    if na(ctx.drHi)
+                        ctx.drHi := c.h
+                        ctx.drHT := c.t
+                    if (na(newerHi) or newerHi <= c.h) and array.size(shP) < 3
+                        array.push(shP, c.h)
+                        array.push(shT, c.t)
+                if isL
+                    if na(ctx.drLo)
+                        ctx.drLo := c.l
+                        ctx.drLT := c.t
+                    if (na(newerLo) or newerLo >= c.l) and array.size(slP) < 3
+                        array.push(slP, c.l)
+                        array.push(slT, c.t)
+            newerHi := na(newerHi) ? c.h : math.max(newerHi, c.h)
+            newerLo := na(newerLo) ? c.l : math.min(newerLo, c.l)
+    true
+
+// +1 premium · -1 discount · 0 no dealing range yet.
+f_drZone(float p) =>
+    int z = 0
+    if not na(ctx.drHi) and not na(ctx.drLo)
+        z := p > (ctx.drHi + ctx.drLo) / 2 ? 1 : -1
+    z
+
+// Did the manipulation (C1 extreme → C2 extreme, ± tolerance) run into an HTF key level of the right side?
+f_klCheck(CRT x) =>
+    bool bear = x.dir == -1
+    float tol = nz(htfAtr) * klTol
+    float a = bear ? x.hi - tol : x.purgeX - tol
+    float b = bear ? x.purgeX + tol : x.lo + tol
+    string txt = ""
+    for k in kls
+        if k.dir == (bear ? -1 : 1) and k.top >= a and k.bot <= b
+            string nm = k.kind == 0 ? "FVG" : k.kind == 1 ? "OB" : "BRK"
+            if not str.contains(txt, nm)
+                txt := txt + (txt == "" ? "" : "+") + nm
+    if klPd
+        float lvD = bear ? pdh : pdl
+        if not na(lvD) and lvD >= a and lvD <= b
+            txt := txt + (txt == "" ? "" : "+") + (bear ? "PDH" : "PDL")
+    if klPw
+        float lvW = bear ? pwh : pwl
+        if not na(lvW) and lvW >= a and lvW <= b
+            txt := txt + (txt == "" ? "" : "+") + (bear ? "PWH" : "PWL")
+    if klSw
+        array<float> sp = bear ? shP : slP
+        bool hit = false
+        for p in sp
+            if p >= a and p <= b
+                hit := true
+        if hit
+            txt := txt + (txt == "" ? "" : "+") + (bear ? "SwH" : "SwL")
+    int idx = -1
+    for [i, c] in hcs
+        if c.t == x.t1
+            idx := i
+            break
+    if idx >= 0 and idx + 1 < array.size(hcs)
+        bool isExt = true
+        int last = math.min(array.size(hcs) - 1, idx + rngLen)
+        for j = idx + 1 to last
+            HC o = array.get(hcs, j)
+            if bear ? o.h > x.hi : o.l < x.lo
+                isExt := false
+        if isExt
+            txt := txt + (txt == "" ? "" : "+") + (bear ? "RH" : "RL")
+    x.klTxt := txt
+    x.klOk := txt != ""
+    true
+
+// SMT: this chart took the C1 high (low) but the partner did not take its own C1 high (low).
+f_smtCheck(CRT x) =>
+    x.smtAvail := smtLive and x.dir != 0 and not na(x.pH1) and not na(x.pL1) and not na(x.pMaxH) and not na(x.pMinL)
+    if x.smtAvail
+        x.smt := x.dir == -1 ? x.pMaxH <= x.pH1 : x.pMinL >= x.pL1
+    true
+
+// Orderblock for the C2 entry: the last opposite-colour candle at or before the purge extreme.
+f_obArm(CRT x) =>
+    x.obSt := 0
+    x.obLvl := na
+    if obOn and x.dir != 0
+        bool bear = x.dir == -1
+        int offE = bar_index - x.purgeBar
+        if offE >= 0 and offE + obLook < 450
+            int ob = -1
+            for k = offE to offE + obLook
+                if (bear ? close[k] > open[k] : close[k] < open[k])
+                    ob := k
+                    break
+            if ob >= 0
+                x.obSt := 1
+                x.obBar := bar_index - ob
+                x.obT := time[ob]
+                x.obO := open[ob]
+                x.obH := high[ob]
+                x.obL := low[ob]
+    true
+
+// Every chart bar: the purge (first side taken wins; both in one bar → the side nearer the open was first),
+// the C2 extreme while C2 is live, T1 / T2 and the stop beyond the C2 extreme after confirmation.
+f_crtBar(CRT x) =>
+    if x.stage == 0
+        bool upB = high > x.hi
+        bool dnB = low < x.lo
+        if upB or dnB
+            bool bearSide = upB and (not dnB or (high - open) <= (open - low))
+            x.dir := bearSide ? -1 : 1
+            x.stage := 1
+            x.c2Idx := x.nAfter + 1
+            x.purgeT := time
+            x.purgeX := bearSide ? high : low
+            x.purgeXT := time
+            x.purgeBar := bar_index
+            x.purgeKey := f_purgeKey(time)
+            x.ofAt := ofSel
+            x.drAt := f_drZone(x.purgeX)
+            x.profAt := mpProf
+            f_klCheck(x)
+            f_smtCheck(x)
+            [pOk, pTxt] = f_mpOutcome(x.profAt, x.klOk)
+            x.profOk := pOk
+            x.profTxt := pTxt
+            f_obArm(x)
+            x.status := crtMode == "Advanced" ? "Purged · advanced entries live" : "Purged · waiting for the C2 close"
+            if crtMode == "Advanced"
+                x.counted := true
+                stats.setups += 1
+            ev.purge := true
+            ev.purgeKey := x.purgeKey
+            ev.msg := ev.msg + htfName + (bearSide ? " bearish" : " bullish") + " CRT purge" + (x.purgeKey ? " at a key time" : "") + (x.klOk ? " into " + x.klTxt : "") + ". "
+    if x.stage >= 1 and x.stage <= 3
+        bool bear = x.dir == -1
+        bool tradable = x.stage >= 2 or crtMode == "Advanced"
+        if x.stage == 1
+            if bear ? high > x.purgeX : low < x.purgeX
+                x.purgeX := bear ? high : low
+                x.purgeXT := time
+                x.purgeBar := bar_index
+                x.drAt := f_drZone(x.purgeX)
+                f_klCheck(x)
+                [pOk2, pTxt2] = f_mpOutcome(x.profAt, x.klOk)
+                x.profOk := pOk2
+                x.profTxt := pTxt2
+                f_obArm(x)
+            f_smtCheck(x)
+        if not x.t1Hit and (bear ? low <= x.eq : high >= x.eq)
+            x.t1Hit := true
+            if tradable
+                ev.t1 := true
+                ev.msg := ev.msg + "CRT T1 (50%) reached. "
+        if bear ? low <= x.lo : high >= x.hi
+            x.t2Hit := true
+            if tradable
+                ev.t2 := true
+                ev.msg := ev.msg + "CRT delivered to the opposing end. "
+            f_finish(x, x.stage == 1 ? "Delivered in C2" : "Delivered")
+        else if x.stage >= 2 and (bear ? high > x.purgeX : low < x.purgeX)
+            ev.fail := true
+            ev.msg := ev.msg + "CRT failed: C2 extreme taken. "
+            f_finish(x, "Failed")
+    true
+
+// Every HTF close: key levels and swings refresh, the live CRT advances one candle, and when no CRT is
+// live the candle that just closed becomes the next C1 (so a C3 can chain into the next C1).
+f_onHtfClose(HC c) =>
+    f_klUpdate(c)
+    f_klDetect()
+    f_swings()
+    CRT x = ctx.cur
+    if not na(x)
+        x.nAfter += 1
+        if x.stage == 0
+            if allowIns and x.nAfter < insideMax
+                x.inside := true
+                x.status := "Inside CRT · waiting for a purge"
+            else
+                f_finish(x, "No purge")
+        else if x.stage == 1
+            bool inRange = c.c <= x.hi and c.c >= x.lo
+            if inRange or allowLow
+                x.stage := inRange ? 2 : 3
+                x.odds := inRange
+                x.lowOdds := not inRange
+                x.confT := time
+                if not x.counted
+                    x.counted := true
+                    stats.setups += 1
+                x.status := inRange ? "Confirmed · distribution live" : "Low odds · C2 closed outside"
+                ev.confirm := true
+                ev.msg := ev.msg + htfName + (x.dir == -1 ? " bearish" : " bullish") + " CRT " + (inRange ? "confirmed (C2 closed inside)" : "low odds (C2 closed outside)") + ". "
+            else
+                f_finish(x, "C2 closed outside")
+        else if x.stage >= 2
+            if x.dir == -1 ? c.c > x.hi : c.c < x.lo
+                f_finish(x, "Invalidated")
+            else if x.nAfter - x.c2Idx >= deliverWin
+                f_finish(x, x.t1Hit ? "T1 only" : "Expired")
+    if na(ctx.cur) and not c.partial and c.h > c.l
+        if na(htfAtr) or (c.h - c.l) >= minC1Atr * htfAtr
+            ctx.seq += 1
+            CRT nc = CRT.new(id = ctx.seq, hi = c.h, lo = c.l, eq = (c.h + c.l) / 2, t1 = c.t, hT = c.hT, lT = c.lT, pH1 = c.ph, pL1 = c.pl)
+            nc.formKey := f_formKey(c.t)
+            ctx.cur := nc
+    true
+
+// ─── Entries (Trading candle ranges) ───
+f_entryOk(CRT x) =>
+    [ePts, eN] = f_score(x)
+    bool kzOk = not kzOnly or chartSec > 3600 or f_kzOn(kzNow)
+    kzOk and f_gradeRank(f_grade(ePts, eN)) >= f_gradeRank(minGrade) and (not reqForm or x.formKey) and (not reqPurge or x.purgeKey) and (not reqKL or x.klOk)
+
+f_openTrade(CRT x, string kind, float entry, float sl) =>
+    bool bear = x.dir == -1
+    float risk = math.abs(entry - sl)
+    float tp = tpMode == "50% (T1)" ? x.eq : tpMode == "Fixed R" ? (bear ? entry - rTarget * risk : entry + rTarget * risk) : (bear ? x.lo : x.hi)
+    float rr = risk > 0 ? (bear ? entry - tp : tp - entry) / risk : 0.0
+    bool ok = risk > 0 and rr >= minRR
+    if ok
+        [oPts, oN] = f_score(x)
+        array.push(openTr, Trade.new(x.dir, kind, f_grade(oPts, oN), entry, sl, tp, rr, time, bar_index))
+        x.traded := true
+        ev.entry := true
+        ev.msg := ev.msg + kind + (bear ? " short" : " long") + " @ " + str.tostring(entry, format.mintick) + " · SL " + str.tostring(sl, format.mintick) + " · TP " + str.tostring(tp, format.mintick) + " · RR " + str.tostring(rr, "#.##") + ". "
+    ok
+
+// Orderblock entry: after the purge the OB must be engulfed, then the first allowed retest is the entry.
+// Kiss of Death: after confirmation, the turtle soup of the latest fresh chart swing in the trade direction.
+f_entries(CRT x) =>
+    if x.dir != 0 and x.stage >= 1 and x.stage <= 3 and not x.traded
+        bool bear = x.dir == -1
+        bool modeOk = crtMode == "Advanced" or x.stage >= 2
+        float buf = slBuf * nz(atrC)
+        if obOn
+            if x.obSt == 1 and bar_index > x.obBar and (bear ? close < x.obO : close > x.obO)
+                x.obSt := 2
+                x.obConfBar := bar_index
+                x.obLvl := bear ? (close < x.obL ? x.obL : x.obO) : (close > x.obH ? x.obH : x.obO)
+            else if x.obSt == 2 and bar_index > x.obConfBar and (bear ? high >= x.obLvl : low <= x.obLvl) and modeOk and f_entryOk(x)
+                if f_openTrade(x, "OB", x.obLvl, bear ? x.purgeX + buf : x.purgeX - buf)
+                    x.obSt := 3
+        if kodOn and not x.traded and x.stage >= 2
+            float lvl = bear ? kPH : kPL
+            int lt = bear ? kPHT : kPLT
+            bool fresh = bear ? not kPHUsed : not kPLUsed
+            if fresh and not na(lvl) and not na(lt) and lt >= x.purgeT
+                bool soup = bear ? (high > lvl and close < lvl) : (low < lvl and close > lvl)
+                bool room = bear ? (lvl < x.purgeX and close > x.lo) : (lvl > x.purgeX and close < x.hi)
+                if soup and room and f_entryOk(x)
+                    f_openTrade(x, "KOD", close, bear ? high + buf : low - buf)
+    true
+
+// ═══ BAR PROCESSING ═══
+ev.purge := false
+ev.purgeKey := false
+ev.confirm := false
+ev.entry := false
+ev.t1 := false
+ev.t2 := false
+ev.fail := false
+ev.msg := ""
+
+// HTF candles from chart bars. The candle that just closed is processed on the first bar of the next one.
+int  htfT   = validTF ? time(htf) : na
+bool newHtf = validTF and not na(htfT) and (na(htfT[1]) or htfT != htfT[1])
+if validTF and not na(htfT)
+    if newHtf
+        if array.size(hcs) > 0
+            f_onHtfClose(array.get(hcs, 0))
+        array.unshift(hcs, HC.new(open, high, low, close, htfT, time, time, pH, pL, array.size(hcs) == 0))
+        if array.size(hcs) > HC_KEEP
+            array.pop(hcs)
+    else if array.size(hcs) > 0
+        HC cc = array.get(hcs, 0)
+        if high > cc.h
+            cc.h := high
+            cc.hT := time
+        if low < cc.l
+            cc.l := low
+            cc.lT := time
+        cc.c := close
+        if not na(pH)
+            cc.ph := na(cc.ph) ? pH : math.max(cc.ph, pH)
+        if not na(pL)
+            cc.pl := na(cc.pl) ? pL : math.min(cc.pl, pL)
+
+CRT cur = ctx.cur
+if validTF and not na(cur)
+    if cur.stage <= 1
+        if not na(pH)
+            cur.pMaxH := na(cur.pMaxH) ? pH : math.max(cur.pMaxH, pH)
+        if not na(pL)
+            cur.pMinL := na(cur.pMinL) ? pL : math.min(cur.pMinL, pL)
+    f_crtBar(cur)
+    if not na(ctx.cur)
+        f_entries(ctx.cur)
+
+if not na(kPH) and high > kPH
+    kPHUsed := true
+if not na(kPL) and low < kPL
+    kPLUsed := true
+
+// Weekly performance review: model trades are tracked to the stop or the target (stop first if both hit).
+if not na(wOpen) and (na(wOpen[1]) or wOpen != wOpen[1])
+    stats.wn := 0
+    stats.ww := 0
+    stats.wl := 0
+    stats.wr := 0.0
+
+if array.size(openTr) > 0
+    int ti = 0
+    while ti < array.size(openTr)
+        Trade tq = array.get(openTr, ti)
+        bool done = false
+        if bar_index > tq.bar
+            bool tBear = tq.dir == -1
+            bool slHit = tBear ? high >= tq.sl : low <= tq.sl
+            bool tpHit = tBear ? low <= tq.tp : high >= tq.tp
+            if slHit or tpHit
+                tq.res := slHit ? -1 : 1
+                tq.endT := time
+                float rRes = slHit ? -1.0 : tq.rr
+                stats.n += 1
+                stats.wn += 1
+                stats.w += slHit ? 0 : 1
+                stats.l += slHit ? 1 : 0
+                stats.ww += slHit ? 0 : 1
+                stats.wl += slHit ? 1 : 0
+                stats.r += rRes
+                stats.wr += rRes
+                stats.peak := math.max(stats.peak, stats.r)
+                stats.dd := math.max(stats.dd, stats.peak - stats.r)
+                done := true
+        if done
+            array.remove(openTr, ti)
+            array.push(doneTr, tq)
+            while array.size(doneTr) > math.max(histN, 1)
+                array.shift(doneTr)
+        else
+            ti += 1
+
+// ═══ DRAWING (rebuilt from state on the last bar) ═══
+f_ln(int x1, float y, int x2, color c, string sty, int w) =>
+    array.push(dLines, line.new(x1, y, x2, y, xloc = xloc.bar_time, color = c, style = sty, width = w))
+    true
+
+f_lb(int x, float y, string txt, color tc, string sty, string tip) =>
+    array.push(dLabels, label.new(x, y, txt, xloc = xloc.bar_time, style = sty, color = color.new(color.white, 100), textcolor = tc, size = f_size(lblSz), tooltip = tip))
+    true
+
+f_drawCrt(CRT x, bool live) =>
+    int xe = live ? time : nz(x.endT, time)
+    color dc = x.dir == 1 ? bullCol : x.dir == -1 ? bearCol : crtCol
+    int tr = live ? 0 : 55
+    color hiC = color.new(x.dir == -1 ? dc : crtCol, tr)
+    color loC = color.new(x.dir == 1 ? dc : crtCol, tr)
+    color mC = color.new(crtCol, tr)
+    string tag = f_tag(x.t1)
+    string res = live ? "" : " · " + x.status
+    f_ln(x.hT, x.hi, xe, hiC, line.style_solid, live ? 2 : 1)
+    f_ln(x.lT, x.lo, xe, loC, line.style_solid, live ? 2 : 1)
+    f_ln(x.t1, x.eq, xe, mC, line.style_dotted, 1)
+    f_lb(xe, x.hi, "CRT H · " + tag + (x.dir == 1 ? " · T2" : "") + res, hiC, label.style_label_left, "")
+    f_lb(xe, x.lo, "CRT L · " + tag + (x.dir == -1 ? " · T2" : ""), loC, label.style_label_left, "")
+    f_lb(xe, x.eq, "50% · T1" + (x.t1Hit ? " ✓" : ""), mC, label.style_label_left, "")
+    if x.dir != 0 and not na(x.purgeXT)
+        string tip = "Purge " + f_hm(x.purgeT) + " NY" + (x.purgeKey ? " (key time)" : "") + "\nKey level: " + (x.klOk ? x.klTxt : "none") + "\nProfile: " + x.profTxt + (x.smtAvail ? "\nSMT: " + (x.smt ? "yes" : "no") : "")
+        f_lb(x.purgeXT, x.purgeX, x.dir == -1 ? "▼" : "▲", color.new(dc, tr), x.dir == -1 ? label.style_label_down : label.style_label_up, tip)
+    if live and obOn and x.obSt == 2 and not na(x.obLvl) and not na(x.obT)
+        f_ln(x.obT, x.obLvl, time, dc, line.style_dashed, 1)
+        f_lb(time, x.obLvl, "OB · waiting for the retest", dc, label.style_label_left, "")
+    true
+
+f_drawTrade(Trade t, bool live) =>
+    int xe = live ? time : nz(t.endT, time)
+    color dc = t.dir == 1 ? bullCol : bearCol
+    int trn = live ? 0 : 50
+    f_ln(t.t, t.entry, xe, color.new(dc, trn), line.style_solid, 1)
+    f_ln(t.t, t.sl, xe, color.new(BAD_COL, trn + 20), line.style_dashed, 1)
+    f_ln(t.t, t.tp, xe, color.new(OK_COL, trn + 20), line.style_dashed, 1)
+    string tip = t.kind + " · grade " + t.grade + "\nEntry " + str.tostring(t.entry, format.mintick) + "\nStop " + str.tostring(t.sl, format.mintick) + "\nTarget " + str.tostring(t.tp, format.mintick) + "\nRR 1:" + str.tostring(t.rr, "#.##")
+    f_lb(t.t, t.entry, t.kind + (t.dir == 1 ? " ▲ " : " ▼ ") + t.grade, color.new(dc, trn), t.dir == 1 ? label.style_label_up : label.style_label_down, tip)
+    if not live
+        f_lb(xe, t.res == 1 ? t.tp : t.sl, t.res == 1 ? "✓ +" + str.tostring(t.rr, "#.#") + "R" : "✗ −1R", t.res == 1 ? OK_COL : BAD_COL, label.style_label_left, "")
+    true
+
+if barstate.islast
+    for ln in dLines
+        line.delete(ln)
+    array.clear(dLines)
+    for lb in dLabels
+        label.delete(lb)
+    array.clear(dLabels)
+    for bx in dBoxes
+        box.delete(bx)
+    array.clear(dBoxes)
+    if validTF
+        // HTF PD arrays
+        if showKL
+            for k in kls
+                color zc = k.dir == 1 ? klBull : klBear
+                string zn = htfName + " " + (k.kind == 0 ? "FVG" : k.kind == 1 ? "OB" : "BRK")
+                array.push(dBoxes, box.new(k.t, k.top, time, k.bot, xloc = xloc.bar_time, border_color = color.new(zc, 70), bgcolor = zc, text = zn, text_size = size.tiny, text_color = color.new(zc, 30), text_halign = text.align_right, text_valign = text.align_center))
+        // Liquidity: previous day / week extremes and unswept HTF swings
+        if showLiq
+            if klPd and not na(pdh) and not na(dOpen)
+                f_ln(dOpen, pdh, time, liqCol, line.style_dashed, 1)
+                f_lb(time, pdh, "PDH", liqCol, label.style_label_left, "")
+                f_ln(dOpen, pdl, time, liqCol, line.style_dashed, 1)
+                f_lb(time, pdl, "PDL", liqCol, label.style_label_left, "")
+            if klPw and not na(pwh) and not na(wOpen)
+                f_ln(wOpen, pwh, time, liqCol, line.style_dashed, 1)
+                f_lb(time, pwh, "PWH", liqCol, label.style_label_left, "")
+                f_ln(wOpen, pwl, time, liqCol, line.style_dashed, 1)
+                f_lb(time, pwl, "PWL", liqCol, label.style_label_left, "")
+            if klSw
+                for [i, p] in shP
+                    f_ln(array.get(shT, i), p, time, liqCol, line.style_dotted, 1)
+                    f_lb(time, p, htfName + " swing high", liqCol, label.style_label_left, "")
+                for [i, p] in slP
+                    f_ln(array.get(slT, i), p, time, liqCol, line.style_dotted, 1)
+                    f_lb(time, p, htfName + " swing low", liqCol, label.style_label_left, "")
+        if showDR and not na(ctx.drHi) and not na(ctx.drLo)
+            float drMid = (ctx.drHi + ctx.drLo) / 2
+            int drStart = math.min(nz(ctx.drHT, time), nz(ctx.drLT, time))
+            f_ln(drStart, drMid, time, color.new(crtCol, 40), line.style_dashed, 1)
+            f_lb(time, drMid, htfName + " dealing range EQ", color.new(crtCol, 40), label.style_label_left, "")
+        // CRTs and model trades
+        if histN > 0
+            for h in hist
+                f_drawCrt(h, false)
+            for t in doneTr
+                f_drawTrade(t, false)
+        if not na(ctx.cur)
+            f_drawCrt(ctx.cur, true)
+        for t in openTr
+            f_drawTrade(t, true)
+        // HTF candle pane with C1 / C2 / C3 and the live CRT range
+        if paneOn and array.size(hcs) > 0
+            int pn = math.min(paneN, array.size(hcs))
+            int pw = 2
+            int x0 = bar_index + paneOff
+            float pBot = na
+            for i = 0 to pn - 1
+                HC c = array.get(hcs, i)
+                int lft = x0 + (pn - 1 - i) * (pw + 1)
+                color bc = c.c >= c.o ? color.new(bullCol, 35) : color.new(bearCol, 35)
+                array.push(dLines, line.new(lft + 1, c.h, lft + 1, c.l, xloc = xloc.bar_index, color = crtCol))
+                array.push(dBoxes, box.new(lft, math.max(c.o, c.c), lft + pw, math.min(c.o, c.c), xloc = xloc.bar_index, border_color = bc, bgcolor = bc))
+                pBot := na(pBot) ? c.l : math.min(pBot, c.l)
+            int rx = x0 + (pn - 1) * (pw + 1) + pw
+            CRT pf = ctx.cur
+            if not na(pf)
+                int ci = -1
+                for i = 0 to pn - 1
+                    if array.get(hcs, i).t == pf.t1
+                        ci := i
+                if ci >= 0
+                    int lx = x0 + (pn - 1 - ci) * (pw + 1)
+                    color pc = pf.dir == 1 ? bullCol : pf.dir == -1 ? bearCol : crtCol
+                    array.push(dLines, line.new(lx, pf.hi, rx, pf.hi, xloc = xloc.bar_index, color = color.new(pf.dir == -1 ? pc : crtCol, 20), style = line.style_dotted))
+                    array.push(dLines, line.new(lx, pf.lo, rx, pf.lo, xloc = xloc.bar_index, color = color.new(pf.dir == 1 ? pc : crtCol, 20), style = line.style_dotted))
+                    array.push(dLines, line.new(lx, pf.eq, rx, pf.eq, xloc = xloc.bar_index, color = color.new(crtCol, 50), style = line.style_dotted))
+                    array.push(dLabels, label.new(lx + 1, array.get(hcs, ci).h, "C1", xloc = xloc.bar_index, style = label.style_label_down, color = color.new(color.white, 100), textcolor = crtCol, size = size.tiny))
+                    if pf.dir != 0
+                        int mi = ci - pf.c2Idx
+                        if mi >= 0
+                            array.push(dLabels, label.new(x0 + (pn - 1 - mi) * (pw + 1) + 1, array.get(hcs, mi).h, "C2", xloc = xloc.bar_index, style = label.style_label_down, color = color.new(color.white, 100), textcolor = pc, size = size.tiny))
+                        if mi - 1 >= 0
+                            array.push(dLabels, label.new(x0 + (pn - mi) * (pw + 1) + 1, array.get(hcs, mi - 1).h, "C3", xloc = xloc.bar_index, style = label.style_label_down, color = color.new(color.white, 100), textcolor = pc, size = size.tiny))
+            array.push(dLabels, label.new(rx - 1, pBot, htfName + " · " + f_left(htfClose), xloc = xloc.bar_index, style = label.style_label_up, color = color.new(color.white, 100), textcolor = crtCol, size = size.tiny))
+
+// ═══ DASHBOARD ═══
+f_kv(table tb, int row, string k, string v, color vc) =>
+    table.cell(tb, 0, row, k, text_color = color.new(#9598a1, 0), text_size = f_size(dashSz), text_halign = text.align_left)
+    table.cell(tb, 1, row, v, text_color = vc, text_size = f_size(dashSz), text_halign = text.align_left)
+    true
+
+f_hd(table tb, int row, string k, string v) =>
+    table.cell(tb, 0, row, k, text_color = color.white, text_size = f_size(dashSz), text_halign = text.align_left, bgcolor = color.new(#2a2e39, 0))
+    table.cell(tb, 1, row, v, text_color = color.white, text_size = f_size(dashSz), text_halign = text.align_left, bgcolor = color.new(#2a2e39, 0))
+    true
+
+var table dash = na
+if barstate.islast and dashOn
+    table.delete(dash)
+    dash := table.new(f_pos(dashPos), 2, 30, bgcolor = color.new(#131722, 0), frame_color = color.new(#363a45, 0), frame_width = 1, border_color = color.new(#2a2e39, 0), border_width = 1)
+    int r = 0
+    f_hd(dash, r, "CRT ENIGMA", validTF ? alignShort : "Chart must be below the HTF (" + htfName + ")")
+    r += 1
+    // Context: time, week of month, live HTF candle, orderflow, dealing range, profile
+    int nowMin = f_nyMin(timenow)
+    int nowKz = f_kzSlot(nowMin)
+    bool nowPurgeHr = array.includes(purgeHours, hour(timenow, NY))
+    f_kv(dash, r, "Time (NY)", f_hm(timenow) + " · " + f_dow(timenow, 0) + " · " + f_kzName(nowKz) + (nowPurgeHr ? " · key purge hour" : "") + (f_refined(nowMin) ? " · refined key time" : ""), f_kzOn(nowKz) ? OK_COL : TXT_COL)
+    r += 1
+    int wom = f_wom(timenow)
+    f_kv(dash, r, "Week of month", "W" + str.tostring(wom) + " · " + (wom == 1 ? "liquidity build-up / range" : wom == 2 ? "manipulation or expansion" : wom == 3 ? "distribution / expansion" : "continuation · reversal · reset"), TXT_COL)
+    r += 1
+    if array.size(hcs) > 0
+        HC lc = array.get(hcs, 0)
+        string seq = lc.hT < lc.lT ? "OHLC · high formed first" : lc.lT < lc.hT ? "OLHC · low formed first" : "at the open"
+        f_kv(dash, r, htfName + " candle", seq + " · " + f_left(htfClose) + " left", TXT_COL)
+        r += 1
+    f_kv(dash, r, "Orderflow", "HTF " + f_ofTxt(ofHtf) + " · ITF " + f_ofTxt(ofItf), ofSel == 1 ? bullCol : ofSel == -1 ? bearCol : TXT_COL)
+    r += 1
+    if not na(ctx.drHi) and not na(ctx.drLo)
+        float dHi = math.max(ctx.drHi, ctx.drLo)
+        float dLo = math.min(ctx.drHi, ctx.drLo)
+        float drPos = dHi > dLo ? (close - dLo) / (dHi - dLo) * 100 : 50.0
+        f_kv(dash, r, "Dealing range", (drPos >= 50 ? "Premium " : "Discount ") + str.tostring(drPos, "#") + "% · EQ " + str.tostring((dHi + dLo) / 2, format.mintick), TXT_COL)
+        r += 1
+    f_kv(dash, r, "Profile (" + ltfName + ")", f_mpName(mpProf) + (mpDir == 1 ? " ▲" : mpDir == -1 ? " ▼" : ""), mpProf == MP_EXP or mpProf == MP_REV ? OK_COL : mpProf == MP_MAN ? color.orange : TXT_COL)
+    r += 1
+    // CRT and the Enigma checklist (live CRT, otherwise the last finished one)
+    CRT f = ctx.cur
+    if na(f) and array.size(hist) > 0
+        f := array.last(hist)
+    bool hasF = not na(f)
+    if not hasF
+        f_hd(dash, r, "CRT · " + htfName, "waiting for the first C1")
+        r += 1
+    else
+        bool fLive = f.stage < 4
+        [gPts, gN] = f_score(f)
+        string gTxt = f_grade(gPts, gN) + " (" + str.tostring(gPts) + "/" + str.tostring(gN) + ")"
+        f_hd(dash, r, "CRT · " + f_tag(f.t1) + (fLive ? "" : " · last"), f.dir == 1 ? "Bullish ▲" : f.dir == -1 ? "Bearish ▼" : "C1 · no purge yet")
+        r += 1
+        f_kv(dash, r, "Status", f.status + (f.inside and f.dir != 0 ? " · inside CRT" : ""), fLive ? TXT_COL : DIM_COL)
+        r += 1
+        f_kv(dash, r, "Range", "H " + str.tostring(f.hi, format.mintick) + " · 50% " + str.tostring(f.eq, format.mintick) + " · L " + str.tostring(f.lo, format.mintick), TXT_COL)
+        r += 1
+        if f.dir != 0
+            f_kv(dash, r, "Draw on liquidity", "T1 50% " + (f.t1Hit ? "✓" : "…") + " → T2 " + str.tostring(f.dir == -1 ? f.lo : f.hi, format.mintick) + (f.t2Hit ? " ✓" : ""), f.dir == 1 ? bullCol : bearCol)
+            r += 1
+        f_hd(dash, r, "Enigma checklist", f.dir != 0 ? gTxt : "—")
+        r += 1
+        f_kv(dash, r, "C1 at key time", f_ck(f.formKey) + f_tag(f.t1), f.formKey ? OK_COL : BAD_COL)
+        r += 1
+        if f.dir == 0
+            f_kv(dash, r, "Purge", "waiting · key hours " + purgeIn + " NY", DIM_COL)
+            r += 1
+        else
+            f_kv(dash, r, "Purge at key time", f_ck(f.purgeKey) + f_hm(f.purgeT) + " NY", f.purgeKey ? OK_COL : BAD_COL)
+            r += 1
+            f_kv(dash, r, "HTF key level", f_ck(f.klOk) + (f.klOk ? f.klTxt : "none tapped"), f.klOk ? OK_COL : BAD_COL)
+            r += 1
+            string c2t = f.stage == 1 ? "… C2 still open" : f.odds ? "✓ closed inside · high odds" : (f.lowOdds or f.status == "C2 closed outside") ? "✗ closed outside · low odds" : "—"
+            f_kv(dash, r, "C2 close", c2t, f.stage == 1 ? DIM_COL : f.odds ? OK_COL : BAD_COL)
+            r += 1
+            bool ofOk = f.ofAt == f.dir
+            f_kv(dash, r, "Orderflow (" + ofSrc + ")", f_ck(ofOk) + f_ofTxt(f.ofAt) + " at the purge", ofOk ? OK_COL : BAD_COL)
+            r += 1
+            bool drOk = f.drAt == -f.dir
+            f_kv(dash, r, "Dealing range", f.drAt == 0 ? "n/a" : f_ck(drOk) + (f.drAt == 1 ? "purge in premium" : "purge in discount"), f.drAt == 0 ? DIM_COL : drOk ? OK_COL : BAD_COL)
+            r += 1
+            f_kv(dash, r, "Profile filter", (f.profOk ? "✓ TRADE · " : "✗ AVOID · ") + f.profTxt, f.profOk ? OK_COL : BAD_COL)
+            r += 1
+            f_kv(dash, r, "SMT", not smtLive ? "off / no pair" : not f.smtAvail ? "no data for " + smtName : f_ck(f.smt) + smtName + (f.smt ? " failed to purge" : " purged too"), not f.smtAvail ? DIM_COL : f.smt ? OK_COL : BAD_COL)
+            r += 1
+    // Entry and risk
+    f_hd(dash, r, "Entry · " + crtMode, kzOnly and chartSec <= 3600 ? (f_kzOn(kzNow) ? "in killzone" : "outside killzones") : "")
+    r += 1
+    string eTxt = "—"
+    color eCol = DIM_COL
+    float slDist = na
+    if array.size(openTr) > 0
+        Trade ot = array.last(openTr)
+        eTxt := ot.kind + (ot.dir == 1 ? " ▲ " : " ▼ ") + str.tostring(ot.entry, format.mintick) + " · SL " + str.tostring(ot.sl, format.mintick) + " · TP " + str.tostring(ot.tp, format.mintick) + " · 1:" + str.tostring(ot.rr, "#.#") + " · open"
+        eCol := ot.dir == 1 ? bullCol : bearCol
+        slDist := math.abs(ot.entry - ot.sl)
+    else if hasF and f.stage < 4 and f.obSt == 2 and not na(f.obLvl)
+        eTxt := "OB engulfed · retest at " + str.tostring(f.obLvl, format.mintick)
+        eCol := TXT_COL
+        slDist := math.abs(f.obLvl - f.purgeX)
+    else if hasF and f.stage < 4 and f.obSt == 1
+        eTxt := "OB located · waiting for the engulf"
+    else if hasF and f.stage >= 2 and f.stage < 4 and kodOn and not f.traded
+        eTxt := "Watching for a Kiss of Death soup"
+    else if array.size(doneTr) > 0
+        Trade lt2 = array.last(doneTr)
+        eTxt := "Last: " + lt2.kind + (lt2.res == 1 ? " ✓ +" + str.tostring(lt2.rr, "#.#") + "R" : " ✗ −1R")
+    f_kv(dash, r, "Signal", eTxt, eCol)
+    r += 1
+    f_kv(dash, r, "Risk", str.tostring(riskPct, "#.##") + "% per trade" + (na(slDist) ? "" : " · stop " + str.tostring(slDist, format.mintick) + " (" + str.tostring(math.round(slDist / syminfo.mintick)) + " ticks)"), TXT_COL)
+    r += 1
+    // Weekly performance review of the model (the notes' WPR, part one)
+    f_hd(dash, r, "Model review (WPR)", "TP: " + tpMode)
+    r += 1
+    f_kv(dash, r, "This week", str.tostring(stats.wn) + " trades · " + str.tostring(stats.ww) + "W " + str.tostring(stats.wl) + "L · " + (stats.wn > 0 ? str.tostring(100.0 * stats.ww / stats.wn, "#") + "%" : "—") + " · " + (stats.wr >= 0 ? "+" : "") + str.tostring(stats.wr, "#.#") + "R", stats.wr >= 0 ? OK_COL : BAD_COL)
+    r += 1
+    f_kv(dash, r, "All loaded bars", str.tostring(stats.n) + " trades · " + (stats.n > 0 ? str.tostring(100.0 * stats.w / stats.n, "#") + "%" : "—") + " · " + (stats.r >= 0 ? "+" : "") + str.tostring(stats.r, "#.#") + "R · max DD " + str.tostring(stats.dd, "#.#") + "R", stats.r >= 0 ? OK_COL : BAD_COL)
+    r += 1
+    f_kv(dash, r, "CRT setups", str.tostring(stats.setups) + " confirmed" + (stats.setups > 0 ? " · " + str.tostring(100.0 * stats.delivered / stats.setups, "#") + "% delivered · " + str.tostring(100.0 * stats.t1only / stats.setups, "#") + "% T1 only · " + str.tostring(100.0 * stats.failed / stats.setups, "#") + "% failed" : ""), TXT_COL)
+    r += 1
+
+// ═══ KILLZONES AND ALERTS ═══
+bgcolor(showKZ and chartSec <= 3600 and f_kzOn(kzNow) ? kzCol : na, title = "Killzones")
+
+alertcondition(ev.purge, "CRT purge", "CRT Enigma: HTF CRT purge on {{ticker}} ({{interval}})")
+alertcondition(ev.purgeKey, "CRT purge at a key time", "CRT Enigma: CRT purged at a key time on {{ticker}} ({{interval}})")
+alertcondition(ev.confirm, "CRT confirmed / low odds", "CRT Enigma: C2 closed, CRT live on {{ticker}} ({{interval}})")
+alertcondition(ev.entry, "Entry (OB / Kiss of Death)", "CRT Enigma: entry signal on {{ticker}} ({{interval}})")
+alertcondition(ev.t1, "T1 · 50% reached", "CRT Enigma: CRT 50% reached on {{ticker}} ({{interval}})")
+alertcondition(ev.t2, "T2 · CRT delivered", "CRT Enigma: CRT delivered to the opposing end on {{ticker}} ({{interval}})")
+alertcondition(ev.fail, "CRT failed", "CRT Enigma: C2 extreme taken on {{ticker}} ({{interval}})")
+if str.length(ev.msg) > 0
+    alert("CRT Enigma · " + syminfo.ticker + " · " + ev.msg, alert.freq_once_per_bar)
